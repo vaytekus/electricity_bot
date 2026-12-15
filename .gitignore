@@ -4,11 +4,13 @@
 # Build results
 [Bb]in/
 [Oo]bj/
+publish_output/
 
 # SQLite databases
 *.db
 
 # Local secrets / configs
+local.settings.json
 appsettings.Development.json
 appsettings.Local.json
 appsettings.*.Local.json
