@@ -90,21 +90,32 @@ public class BotHandler(
 
     private static string BuildScheduleMessage(GetTodayScheduleResult schedule)
     {
-        var sb = new StringBuilder();
-        sb.AppendLine($"📋 Розклад для черги {schedule.QueueId} на {schedule.Date:dd.MM.yyyy}:");
-        sb.AppendLine();
+        var kyivTime = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,
+            TimeZoneInfo.FindSystemTimeZoneById("Europe/Kiev"));
+        var today = DateOnly.FromDateTime(kyivTime);
 
-        if (schedule.Intervals.Count == 0)
+        var sb = new StringBuilder();
+
+        foreach (var day in schedule.Days)
         {
-            sb.Append("✅ Відключень немає");
-        }
-        else
-        {
-            foreach (var interval in schedule.Intervals)
+            var label = day.Date == today ? "сьогодні" : day.Date == today.AddDays(1) ? "завтра" : $"{day.Date:dd.MM.yyyy}";
+            sb.AppendLine($"📋 Розклад на {label} ({day.Date:dd.MM}) для черги {schedule.QueueId}:");
+            sb.AppendLine();
+
+            if (day.Intervals.Count == 0)
             {
-                var end = interval.End == TimeOnly.MinValue ? "00:00" : interval.End.ToString("HH:mm");
-                sb.AppendLine($"🔴 {interval.Start:HH:mm} – {end}");
+                sb.AppendLine("✅ Відключень немає");
             }
+            else
+            {
+                foreach (var interval in day.Intervals)
+                {
+                    var end = interval.End == TimeOnly.MinValue ? "00:00" : interval.End.ToString("HH:mm");
+                    sb.AppendLine($"🔴 {interval.Start:HH:mm} – {end}");
+                }
+            }
+
+            sb.AppendLine();
         }
 
         return sb.ToString().TrimEnd();
@@ -124,10 +135,20 @@ public class BotHandler(
         var result = await selectQueueHandler.HandleAsync(
           new SelectQueueCommand(chatId.Value, queueId), ct);
 
-        var reply = result.IsSuccess
-          ? $"✅ Черга {queueId} збережена. Ти будеш отримувати сповіщення про зміни розкладу."
-          : $"❌ {result.Error}";
+        if (result.IsFailure)
+        {
+            await bot.SendMessage(chatId.Value, $"❌ {result.Error}", cancellationToken: ct);
+            return;
+        }
 
-        await bot.SendMessage(chatId.Value, reply, cancellationToken: ct);
+        await bot.SendMessage(chatId.Value,
+            $"✅ Черга {queueId} збережена. Ти будеш отримувати сповіщення про зміни розкладу.",
+            cancellationToken: ct);
+
+        var schedule = await scheduleHandler.HandleAsync(
+            new GetTodayScheduleQuery(chatId.Value), ct);
+
+        if (schedule.IsSuccess)
+            await bot.SendMessage(chatId.Value, BuildScheduleMessage(schedule.Value), cancellationToken: ct);
     }
 }

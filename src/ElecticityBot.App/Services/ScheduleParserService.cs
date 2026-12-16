@@ -20,18 +20,32 @@ public class ScheduleParserService(ILogger<ScheduleParserService> logger) : ISch
             req.Header("Content-Type", "text/html; charset=windows-1251");
         }, ct);
 
-        var scheduleTable = document.QuerySelectorAll("table")
-            .LastOrDefault(t =>
+        var scheduleTables = document.QuerySelectorAll("table")
+            .Where(t =>
                 t.QuerySelectorAll("b")
                     .Any(b => DateOnly.TryParseExact(b.TextContent.Trim(), "dd.MM.yyyy",
-                    CultureInfo.InvariantCulture, DateTimeStyles.None, out _)));
+                    CultureInfo.InvariantCulture, DateTimeStyles.None, out _)))
+            .ToList();
 
-        if (scheduleTable is null)
+        if (scheduleTables.Count == 0)
         {
             logger.LogWarning("Schedule table not found");
             return [];
         }
 
+        var results = new List<ParsedScheduleResult>();
+
+        foreach (var scheduleTable in scheduleTables)
+        {
+            var parsed = ParseTable(scheduleTable);
+            results.AddRange(parsed);
+        }
+
+        return results;
+    }
+
+    private List<ParsedScheduleResult> ParseTable(IElement scheduleTable)
+    {
         var rows = scheduleTable.QuerySelectorAll("tr").ToList();
 
         if (rows.Count < 3)

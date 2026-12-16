@@ -32,16 +32,32 @@ public class ScheduleSyncJob(
             return;
         }
 
-        foreach (var result in parsed)
+        var byQueue = parsed
+            .GroupBy(r => r.QueueId)
+            .ToDictionary(g => g.Key, g => g.OrderBy(r => r.Date).ToList());
+
+        var changedQueues = new HashSet<string>();
+
+        foreach (var (queueId, results) in byQueue)
         {
-            await ProcessQueueAsync(result, ct);
+            foreach (var result in results)
+            {
+                var changed = await ProcessQueueAsync(result, results.Count, ct);
+                if (changed)
+                    changedQueues.Add(queueId);
+            }
+        }
+
+        foreach (var queueId in changedQueues)
+        {
+            await NotifyUsersAsync(queueId, byQueue[queueId], ct);
         }
     }
 
-    private async Task ProcessQueueAsync(ParsedScheduleResult result, CancellationToken ct)
+    private async Task<bool> ProcessQueueAsync(ParsedScheduleResult result, int totalDates, CancellationToken ct)
     {
         var intervalsJson = JsonSerializer.Serialize(result.Intervals);
-        var hash = ComputeHash(intervalsJson);
+        var hash = ComputeHash($"{intervalsJson}|dates:{totalDates}");
 
         var existing = await scheduleRepo.GetByQueueAndDateAsync(result.QueueId, result.Date, ct);
 
@@ -58,10 +74,10 @@ public class ScheduleSyncJob(
 
             await scheduleRepo.AddAsync(schedule, ct);
             logger.LogInformation("New schedule saved: queue {QueueId}, date {Date}", result.QueueId, result.Date);
-
-            await NotifyUsersAsync(result.QueueId, result.Intervals, ct);
+            return true;
         }
-        else if (existing.ScheduleHash != hash)
+
+        if (existing.ScheduleHash != hash)
         {
             existing.ScheduleHash  = hash;
             existing.IntervalsJson = intervalsJson;
@@ -69,20 +85,21 @@ public class ScheduleSyncJob(
 
             await scheduleRepo.UpdateAsync(existing, ct);
             logger.LogInformation("Schedule updated: queue {QueueId}, date {Date}", result.QueueId, result.Date);
-
-            await NotifyUsersAsync(result.QueueId, result.Intervals, ct);
+            return true;
         }
+
+        return false;
     }
 
     private async Task NotifyUsersAsync(
         string queueId,
-        IReadOnlyList<OutageInterval> intervals,
+        List<ParsedScheduleResult> results,
         CancellationToken ct)
     {
         var users = await userRepo.GetActiveByQueueIdAsync(queueId, ct);
         if (users.Count == 0) return;
 
-        var message = BuildMessage(queueId, intervals);
+        var message = BuildMessage(queueId, results);
 
         foreach (var user in users)
         {
@@ -103,23 +120,37 @@ public class ScheduleSyncJob(
         return Convert.ToHexString(bytes);
     }
 
-    private static string BuildMessage(string queueId, IReadOnlyList<OutageInterval> intervals)
+    private static string BuildMessage(string queueId, List<ParsedScheduleResult> results)
     {
-        var sb = new StringBuilder();
-        sb.AppendLine($"📋 Оновлено розклад для черги {queueId}:");
-        sb.AppendLine();
+        var kyivTime = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,
+            TimeZoneInfo.FindSystemTimeZoneById("Europe/Kiev"));
+        var today = DateOnly.FromDateTime(kyivTime);
 
-        if (intervals.Count == 0)
+        var sb = new StringBuilder();
+
+        foreach (var result in results)
         {
-            sb.Append("✅ Відключень немає");
-        }
-        else
-        {
-            foreach (var interval in intervals)
+            var label = result.Date == today
+                ? "сьогодні"
+                : result.Date == today.AddDays(1) ? "завтра" : $"{result.Date:dd.MM.yyyy}";
+
+            sb.AppendLine($"📋 Розклад на {label} ({result.Date:dd.MM}) для черги {queueId}:");
+            sb.AppendLine();
+
+            if (result.Intervals.Count == 0)
             {
-                var end = interval.End == TimeOnly.MinValue ? "00:00" : interval.End.ToString("HH:mm");
-                sb.AppendLine($"🔴 {interval.Start:HH:mm} – {end}");
+                sb.AppendLine("✅ Відключень немає");
             }
+            else
+            {
+                foreach (var interval in result.Intervals)
+                {
+                    var end = interval.End == TimeOnly.MinValue ? "00:00" : interval.End.ToString("HH:mm");
+                    sb.AppendLine($"🔴 {interval.Start:HH:mm} – {end}");
+                }
+            }
+
+            sb.AppendLine();
         }
 
         return sb.ToString().TrimEnd();
